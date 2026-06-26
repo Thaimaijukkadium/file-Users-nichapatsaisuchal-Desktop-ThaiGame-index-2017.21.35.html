@@ -1,0 +1,402 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AR เกมจับคู่สำนวนไทย (เวอร์ชัน 4 ตัวเลือก)</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Google Fonts: Kanit -->
+    <link href="https://fonts.googleapis.com/css2?family=Kanit:wght@300;400;600&display=swap" rel="stylesheet">
+    <!-- MediaPipe Libraries -->
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+
+    <style>
+        body { font-family: 'Kanit', sans-serif; overflow: hidden; background-color: #111; margin: 0; }
+        #webcam { transform: scaleX(-1); }
+        .glass-panel {
+            background: rgba(255, 255, 255, 0.15);
+            backdrop-filter: blur(10px);
+            -webkit-backdrop-filter: blur(10px);
+            border: 1px solid rgba(255, 255, 255, 0.3);
+            box-shadow: 0 8px 32px 0 rgba(0, 0, 0, 0.3);
+        }
+        .text-outline-black {
+            text-shadow: 
+                -2px -2px 0 #000,  
+                 2px -2px 0 #000,
+                -2px  2px 0 #000,
+                 2px  2px 0 #000,
+                -3px  0px 0 #000,
+                 3px  0px 0 #000,
+                 0px -3px 0 #000,
+                 0px  3px 0 #000,
+                 0px  0px 8px rgba(0,0,0,0.9);
+        }
+    </style>
+</head>
+<body class="relative w-screen h-screen">
+
+    <!-- วิดีโอเว็บแคมอยู่ด้านหลัง -->
+    <video id="webcam" class="absolute inset-0 w-full h-full object-cover z-0" autoplay playsinline></video>
+    
+    <!-- UI Layer แบบ HTML -->
+    <div id="ui-layer" class="absolute inset-0 z-10 pointer-events-none flex flex-col justify-between p-6">
+        
+        <!-- Header -->
+        <div class="flex justify-between items-start">
+            <div class="drop-shadow-md text-white">
+                <h1 class="text-3xl font-bold text-yellow-300 text-outline-black">🇹🇭 เกมจับคู่สำนวนไทย</h1>
+                <p id="scoreText" class="text-xl mt-2 bg-black/50 px-4 py-1 rounded-full inline-block backdrop-blur-sm border border-white/20">ข้อที่: 1 / 30 | คะแนน: 0</p>
+                <br>
+                <p id="aiStatus" class="text-lg mt-2 text-red-400 font-semibold animate-pulse bg-black/50 px-4 py-1 rounded-full inline-block backdrop-blur-sm">กำลังหามือของคุณ...</p>
+            </div>
+        </div>
+
+        <!-- กล่องคำถามตรงกลาง (Drop Zone) ปรับขนาดให้แคบลงนิดนึงเผื่อที่ให้รูปซ้าย-ขวา -->
+        <div id="drop-zone-html" class="absolute top-1/2 left-1/2 transform -translate-x-1/2 -translate-y-1/2 w-[75%] md:w-[45%] text-center">
+            <div id="question-box" class="glass-panel p-8 rounded-3xl text-white transition-all duration-300">
+                <p class="text-yellow-300 text-lg mb-2 font-semibold text-outline-black">ลากภาพสำนวนที่ถูกต้องมาวางในกล่องนี้</p>
+                <h2 id="meaningText" class="text-2xl md:text-3xl font-bold leading-relaxed text-outline-black text-yellow-100">กดปุ่มเริ่มเกมเพื่อลุยกันเลย!</h2>
+            </div>
+        </div>
+    </div>
+
+    <!-- Canvas สำหรับวาดกราฟิกซ้อนทับ -->
+    <canvas id="gameCanvas" class="absolute inset-0 w-full h-full z-20 pointer-events-none"></canvas>
+
+    <script>
+        // ==========================================
+        // 1. ฐานข้อมูลสำนวนไทย 30 ข้อ 
+        // ==========================================
+        const idiomsData = [
+            { id: 1, text: "พูดทับถมผู้อื่นแสดงให้เห็นว่าตัวเหนือกว่า, พูดยกตัวเอง และข่มคนอื่นให้ด้อยลง", image: "images/img1.png", name: "ยกตนข่มท่าน" },
+            { id: 2, text: "ต่างฝ่ายต่างรู้ความลับของกันและกัน", image: "images/img2.png", name: "ไก่เห็นตีนงู งูเห็นนมไก่" },
+            { id: 3, text: "ผู้ที่มีความรู้ หรือประสบการณ์น้อยแต่สำคัญตนว่าเป็นผู้รอบรู้", image: "images/img3.png", name: "กบในกะลาครอบ" },
+            { id: 4, text: "มีโอกาสดีควรรีบทำ", image: "images/img4.png", name: "น้ำขึ้นให้รีบตัก" },
+            { id: 5, text: "ทำงานสองอย่างพร้อมกัน อาจล้มเหลวทั้งคู่", image: "images/img5.png", name: "จับปลาสองมือ" },
+            { id: 6, text: "การสั่งสอน แนะนำ หรืออธิบายเหตุผลให้ผู้ที่ไม่มีความรู้หรือสติปัญญาฟัง มักไม่ได้ผล", image: "images/img6.png", name: "สีซอให้ควายฟัง" },
+            { id: 7, text: "เกิดเรื่องเสียหายแล้วค่อยหาทางป้องกัน", image: "images/img7.png", name: "วัวหายล้อมคอก" },
+            { id: 8, text: "ทำเลียนแบบคนใหญ่คนโต หรือคนมั่งมีโดยไม่คิดถึงกำลังทรัพย์ตนเอง", image: "images/img8.png", name: "เห็นช้างขี้ขี้ตามช้าง" },
+            { id: 9, text: "คนเพียงคนเดียวที่ทำสิ่งไม่ดีแล้วทำให้คนทั้งกลุ่มเสียชื่อเสียงไปด้วย", image: "images/img9.png", name: "ปลาเน่าตัวเดียวเหม็นทั้งข้อง" },
+            { id: 10, text: "ลักษณะที่เถียงตอบอย่างไม่ลดละ ไม่ยอมแพ้ หรือไม่ยอมจำนน", image: "images/img10.png", name: "คอเป็นเอ็น" },
+            { id: 11, text: "ควบคุมให้อยู่นิ่งได้ยาก (มักใช้กับเด็ก)", image: "images/img11.png", name: "จับปูใส่กระด้ง" },
+            { id: 12, text: "ลงทุนไปโดยได้ผลประโยชน์ไม่คุ้มทุน", image: "images/img12.png", name: "ตำน้ำพริกละลายแม่น้ำ" },
+            { id: 13, text: "ผู้ที่มีอำนาจมากกว่ากดขี่ข่มเหง หรือเอาเปรียบ ผู้อ่อนแอ หรือผู้ที่มีอำนาจน้อยกว่า", image: "images/img13.png", name: "ปลาใหญ่กินปลาเล็ก" },
+            { id: 14, text: "ทำงานที่ยากลำบากเกินความสามารถ", image: "images/img14.png", name: "เข็นครกขึ้นภูเขา" },
+            { id: 15, text: "ปล่อยศัตรูให้รอด แต่อาจกลับมาทำร้ายภายหลัง", image: "images/img15.png", name: "ปล่อยเสือเข้าป่า" },
+            { id: 16, text: "แนะนำหรือชี้ช่องทางให้คนอื่นทำผิด", image: "images/img16.png", name: "ชี้โพรงให้กระรอก" },
+            { id: 17, text: "ความสวยงามเกิดขึ้นได้จากการปรุงแต่ง", image: "images/img17.png", name: "ไก่งามเพราะขนคนงามเพราะแต่ง" },
+            { id: 18, text: "คนที่มีฐานะต่ำต้อย พอได้ดีก็ลืมตัว", image: "images/img18.png", name: "คางคกขึ้นวอ" },
+            { id: 19, text: "ง่าย, สะดวก", image: "images/img19.png", name: "ง่ายเหมือนปอกกล้วยเข้าปาก" },
+            { id: 20, text: "เมื่อหมดอำนาจ ความชั่วที่ทำไว้ก็ปรากฏ", image: "images/img20.png", name: "น้ำลดตอผุด" },
+            { id: 21, text: "ต่างฝ่ายต่างไม่ยอมกัน, ต่างฝ่ายต่างอารมณ์ร้อนพอ ๆ กัน", image: "images/img21.png", name: "ขิงก็ราข่าก็แรง" },
+            { id: 22, text: "อดใจไว้ตอนนี้เพื่อสิ่งที่ดีกว่าในวันข้างหน้า", image: "images/img22.png", name: "อดเปรี้ยวไว้กินหวาน" },
+            { id: 23, text: "แลกเปลี่ยนของของแต่ละฝ่ายในเวลาเดียวกัน", image: "images/img23.png", name: "ยื่นหมูยื่นแมว" },
+            { id: 24, text: "มีกิริยากระโดกกระเดก ไม่เรียบร้อย, มักใช้แก่ผู้หญิง", image: "images/img24.png", name: "ม้าดีดกะโหลก" },
+            { id: 25, text: "ไม่ช่วยทำงานแล้วยังขัดขวาง", image: "images/img25.png", name: "มือไม่พายเอาเท้าราน้ำ" },
+            { id: 26, text: "พากเพียรพยายามมากจนถึงที่สุด เพื่อให้สำเร็จผล", image: "images/img26.png", name: "ฝนทั่งให้เป็นเข็ม" },
+            { id: 27, text: "ผู้ที่ตกอยู่ในอำนาจ จะบีบก็ตายจะคลายก็รอด", image: "images/img27.png", name: "ลูกไก่ในกำมือ" },
+            { id: 28, text: "ฝากสิ่งใดสิ่งหนึ่งไว้กับคนที่ชอบสิ่งนั้น ย่อมสูญหายได้ง่าย ไว้วางใจคนที่ไม่ควรไว้วางใจ", image: "images/img28.png", name: "ฝากปลาย่างไว้กับแมว" },
+            { id: 29, text: "สิ่งของที่ตกไปอยู่ในมือคนอื่นแล้ว ทวงคืนได้ยาก", image: "images/img29.png", name: "อ้อยเข้าปากช้าง" },
+            { id: 30, text: "คนทำดีเทวดาย่อมคุ้มครอง", image: "images/img30.png", name: "คนดีผีคุ้ม" }
+        ];
+
+        // โหลดรูปภาพเตรียมไว้ล่วงหน้า
+        idiomsData.forEach(item => {
+            let img = new Image();
+            img.src = item.image;
+            item.imgElement = img;
+        });
+
+        idiomsData.sort(() => Math.random() - 0.5);
+
+        // ==========================================
+        // 1.2 ระบบเสียงเพลงและเอฟเฟกต์
+        // ==========================================
+        const bgm = new Audio('audio/bgm.mp3');
+        bgm.loop = true;      
+        bgm.volume = 0.25;    
+
+        const correctSound = new Audio('audio/correct.mp3');
+        correctSound.volume = 0.7; 
+
+        const wrongSound = new Audio('audio/wrong.mp3');
+        wrongSound.volume = 0.6;   
+
+        // ==========================================
+        // 2. ตัวแปร State ของระบบ
+        // ==========================================
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        const videoElement = document.getElementById('webcam');
+        const aiStatus = document.getElementById('aiStatus');
+        const scoreText = document.getElementById('scoreText');
+        const meaningText = document.getElementById('meaningText');
+        const dropZoneHtml = document.getElementById('drop-zone-html');
+
+        let gameState = 'START';
+        let currentQIndex = 0;
+        let score = 0;
+        
+        let activeCards = [];
+        let dropZoneRect = { x: 0, y: 0, w: 0, h: 0 };
+        let startButton = { x: 0, y: 0, w: 200, h: 80 };
+
+        let cursorX = window.innerWidth / 2;
+        let cursorY = window.innerHeight / 2;
+        let isPinching = false;
+        let grabbedCard = null;
+        
+        let handLandmarks = null;
+        let isHandDetected = false;
+        let lastHandDetectionTime = 0;
+        let timeOffset = 0;
+
+        function resize() {
+            canvas.width = window.innerWidth;
+            canvas.height = window.innerHeight;
+            startButton = { x: canvas.width/2 - 100, y: canvas.height/2 + 100, w: 200, h: 80 };
+            updateDropZoneRect();
+        }
+        
+        function updateDropZoneRect() {
+            const rect = dropZoneHtml.getBoundingClientRect();
+            dropZoneRect = { x: rect.left, y: rect.top, w: rect.width, h: rect.height };
+        }
+
+        window.addEventListener('resize', resize);
+        resize();
+
+        // Mouse & Touch Fallback 
+        function updateCursorFallback(x, y) {
+            if (Date.now() - lastHandDetectionTime > 1000) { cursorX = x; cursorY = y; }
+        }
+        window.addEventListener('mousemove', (e) => updateCursorFallback(e.clientX, e.clientY));
+        window.addEventListener('mousedown', () => { if (Date.now() - lastHandDetectionTime > 1000) isPinching = true; });
+        window.addEventListener('mouseup', () => { if (Date.now() - lastHandDetectionTime > 1000) isPinching = false; });
+        window.addEventListener('touchmove', (e) => updateCursorFallback(e.touches[0].clientX, e.touches[0].clientY));
+        window.addEventListener('touchstart', () => { if (Date.now() - lastHandDetectionTime > 1000) isPinching = true; });
+        window.addEventListener('touchend', () => { if (Date.now() - lastHandDetectionTime > 1000) isPinching = false; });
+
+        // ระบบเปลี่ยนโจทย์และสร้าง 4 ตัวเลือก (1 ถูก, 3 ผิด)
+        function loadNextQuestion() {
+            if (currentQIndex >= idiomsData.length) {
+                gameState = 'END';
+                meaningText.innerText = "All Clear! 🎉 ยอดเยี่ยมมากครับ!";
+                scoreText.innerText = `จบเกม! คุณทำได้ครบทั้ง 30 สำนวนไทย`;
+                activeCards = [];
+                bgm.volume = 0.1;
+                return;
+            }
+
+            const correctItem = idiomsData[currentQIndex];
+            meaningText.innerText = correctItem.text;
+            scoreText.innerText = `ข้อที่: ${currentQIndex + 1} / 30 | คะแนน: ${score}`;
+
+            // หาคำตอบผิดแบบสุ่ม 3 ข้อ (ไม่ซ้ำกับข้อถูกและไม่ซ้ำกันเอง)
+            let wrongOptions = [];
+            while(wrongOptions.length < 3) {
+                let rIndex = Math.floor(Math.random() * idiomsData.length);
+                if(rIndex !== currentQIndex && !wrongOptions.includes(idiomsData[rIndex])) {
+                    wrongOptions.push(idiomsData[rIndex]);
+                }
+            }
+
+            // รวม 4 ตัวเลือกแล้วสับเปลี่ยนลำดับ (Shuffle)
+            let choices = [
+                { data: correctItem, isCorrect: true },
+                { data: wrongOptions[0], isCorrect: false },
+                { data: wrongOptions[1], isCorrect: false },
+                { data: wrongOptions[2], isCorrect: false }
+            ];
+            choices.sort(() => Math.random() - 0.5);
+
+            // ตำแหน่งสำหรับไพ่ 4 มุม (ซ้าย ขวา บน ล่าง)
+            const positions = [
+                { x: canvas.width * 0.15, y: canvas.height * 0.50 }, // ซ้าย
+                { x: canvas.width * 0.85, y: canvas.height * 0.50 }, // ขวา
+                { x: canvas.width * 0.50, y: canvas.height * 0.20 }, // บน
+                { x: canvas.width * 0.50, y: canvas.height * 0.82 }  // ล่าง
+            ];
+
+            // สร้างการ์ด 4 ใบ
+            activeCards = choices.map((choice, index) => {
+                return {
+                    data: choice.data,
+                    isCorrect: choice.isCorrect,
+                    originX: positions[index].x,
+                    originY: positions[index].y,
+                    x: positions[index].x,
+                    y: positions[index].y,
+                    radius: 110 // ลดลงจาก 135 เหลือ 110 เพื่อให้วาง 4 มุมได้พอดีโดยไม่บังข้อความตรงกลาง
+                };
+            });
+        }
+
+        // ระบบ MediaPipe
+        const hands = new Hands({locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`});
+        hands.setOptions({ maxNumHands: 1, modelComplexity: 1, minDetectionConfidence: 0.7, minTrackingConfidence: 0.7 });
+
+        hands.onResults((results) => {
+            if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+                handLandmarks = results.multiHandLandmarks[0];
+                isHandDetected = true;
+                lastHandDetectionTime = Date.now();
+                aiStatus.style.display = 'none';
+
+                const indexTip = handLandmarks[8];
+                const thumbTip = handLandmarks[4];
+                cursorX = (1 - indexTip.x) * canvas.width;
+                cursorY = indexTip.y * canvas.height;
+                const thumbX = (1 - thumbTip.x) * canvas.width;
+                const thumbY = thumbTip.y * canvas.height;
+
+                const dx = cursorX - thumbX; const dy = cursorY - thumbY;
+                isPinching = Math.sqrt(dx * dx + dy * dy) < 50;
+            } else {
+                isHandDetected = false; handLandmarks = null;
+                if (Date.now() - lastHandDetectionTime > 1000) {
+                    aiStatus.style.display = 'inline-block';
+                    aiStatus.innerText = 'กำลังหามือของคุณ... (สามารถใช้เมาส์เล่นลากแทนได้)';
+                }
+            }
+        });
+
+        const camera = new Camera(videoElement, { onFrame: async () => { await hands.send({image: videoElement}); }, width: 1280, height: 720 });
+        camera.start();
+
+        // Game Loop หลัก
+        function drawLoop() {
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            timeOffset += 0.04;
+            updateDropZoneRect();
+
+            if (isHandDetected && handLandmarks) {
+                ctx.save(); ctx.translate(canvas.width, 0); ctx.scale(-1, 1);
+                drawConnectors(ctx, handLandmarks, HAND_CONNECTIONS, {color: '#ffffff', lineWidth: 2});
+                drawLandmarks(ctx, handLandmarks, {color: '#3b82f6', lineWidth: 1, radius: 4});
+                ctx.restore();
+            }
+
+            if (gameState === 'START') { drawStartScreen(); }
+            else if (gameState === 'PLAYING') { updateAndDrawGame(); }
+
+            drawCursorUI();
+            requestAnimationFrame(drawLoop);
+        }
+
+        function drawStartScreen() {
+            ctx.fillStyle = 'rgba(34, 197, 94, 0.9)';
+            ctx.shadowColor = 'rgba(0,0,0,0.5)'; ctx.shadowBlur = 15;
+            ctx.beginPath(); ctx.roundRect(startButton.x, startButton.y, startButton.w, startButton.h, 25); ctx.fill();
+            ctx.shadowBlur = 0; ctx.fillStyle = 'white'; ctx.font = 'bold 30px Kanit'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+            ctx.fillText("เริ่มเกม!", startButton.x + startButton.w/2, startButton.y + startButton.h/2);
+
+            if (isPinching) {
+                if (cursorX > startButton.x && cursorX < startButton.x + startButton.w && cursorY > startButton.y && cursorY < startButton.y + startButton.h) {
+                    bgm.play().catch(e => console.log("Audio play blocked by browser:", e));
+                    gameState = 'PLAYING'; score = 0; currentQIndex = 0; loadNextQuestion();
+                }
+            }
+        }
+
+        function updateAndDrawGame() {
+            let isHoveringDropZone = false;
+
+            activeCards.forEach(card => {
+                if (grabbedCard === card) {
+                    card.x = cursorX; card.y = cursorY;
+                    if (cursorX > dropZoneRect.x && cursorX < dropZoneRect.x + dropZoneRect.w && cursorY > dropZoneRect.y && cursorY < dropZoneRect.y + dropZoneRect.h) {
+                        isHoveringDropZone = true;
+                    }
+                } else {
+                    // แอนิเมชันให้รูปภาพ 4 มุม ลอยเบาๆ 
+                    card.x += (card.originX - card.x) * 0.1 + Math.cos(timeOffset + card.originY) * 1;
+                    card.y += (card.originY - card.y) * 0.1 + Math.sin(timeOffset + card.originX) * 1.5;
+                }
+                drawImageCard(card);
+            });
+
+            const qBox = document.getElementById('question-box');
+            if (isHoveringDropZone) {
+                qBox.style.borderColor = '#22c55e'; qBox.style.boxShadow = '0 0 30px rgba(34, 197, 94, 0.6)';
+            } else {
+                qBox.style.borderColor = 'rgba(255, 255, 255, 0.3)'; qBox.style.boxShadow = '0 8px 32px 0 rgba(0, 0, 0, 0.3)';
+            }
+
+            if (isPinching) {
+                if (!grabbedCard) {
+                    for (let card of activeCards) {
+                        let dist = Math.sqrt(Math.pow(card.x - cursorX, 2) + Math.pow(card.y - cursorY, 2));
+                        if (dist < card.radius + 35) { grabbedCard = card; break; }
+                    }
+                }
+            } else {
+                if (grabbedCard) {
+                    let card = grabbedCard; grabbedCard = null;
+                    if (card.x > dropZoneRect.x && card.x < dropZoneRect.x + dropZoneRect.w && card.y > dropZoneRect.y && card.y < dropZoneRect.y + dropZoneRect.h) {
+                        if (card.isCorrect) {
+                            correctSound.currentTime = 0;
+                            correctSound.play();
+                            score++; currentQIndex++;
+                            qBox.style.transform = 'scale(1.05)'; setTimeout(() => qBox.style.transform = 'scale(1)', 200);
+                            loadNextQuestion();
+                        } else {
+                            wrongSound.currentTime = 0;
+                            wrongSound.play();
+                            qBox.style.borderColor = '#ef4444'; setTimeout(() => qBox.style.borderColor = 'rgba(255, 255, 255, 0.3)', 500);
+                        }
+                    }
+                }
+            }
+        }
+
+        function drawImageCard(card) {
+            ctx.save(); ctx.translate(card.x, card.y);
+            ctx.shadowColor = 'rgba(0,0,0,0.4)'; ctx.shadowBlur = grabbedCard === card ? 25 : 15; ctx.shadowOffsetY = grabbedCard === card ? 15 : 5;
+
+            ctx.fillStyle = 'rgba(255, 255, 255, 0.95)';
+            ctx.beginPath(); let size = card.radius * 2; ctx.roundRect(-size/2, -size/2, size, size, 25); ctx.fill();
+            ctx.strokeStyle = grabbedCard === card ? '#3b82f6' : 'rgba(255, 255, 255, 0.5)'; ctx.lineWidth = 4; ctx.stroke();
+            ctx.shadowBlur = 0;
+            
+            let img = card.data.imgElement;
+            if (img && img.complete && img.naturalWidth !== 0) {
+                let imgW = card.radius * 1.75;
+                let imgH = card.radius * 1.75;
+                ctx.drawImage(img, -imgW/2, -imgH/2, imgW, imgH);
+            } else {
+                ctx.fillStyle = '#4b5563'; ctx.font = '16px Kanit'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+                ctx.fillText("📷 กำลังโหลดภาพ", 0, -10);
+                ctx.fillStyle = '#111827'; ctx.font = 'bold 15px Kanit';
+                ctx.fillText(`img${card.data.id}.png`, 0, 15);
+            }
+            ctx.restore();
+        }
+
+        function drawCursorUI() {
+            ctx.save(); ctx.beginPath(); ctx.arc(cursorX, cursorY, 20, 0, 2 * Math.PI); ctx.lineWidth = 4;
+            let isHoveringCard = false;
+            if (!isPinching && !grabbedCard && gameState === 'PLAYING') {
+                for (let card of activeCards) {
+                    let dist = Math.sqrt(Math.pow(card.x - cursorX, 2) + Math.pow(card.y - cursorY, 2));
+                    if (dist < card.radius + 35) { isHoveringCard = true; break; }
+                }
+            }
+            if (grabbedCard) { 
+                ctx.strokeStyle = '#22c55e'; ctx.fillStyle = 'rgba(34, 197, 94, 0.3)'; ctx.fill(); ctx.stroke(); 
+                ctx.fillStyle = '#22c55e'; ctx.font = 'bold 20px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText('✔️', cursorX, cursorY); 
+            }
+            else if (isPinching && !grabbedCard) { ctx.strokeStyle = '#ef4444'; ctx.fillStyle = 'rgba(239, 68, 68, 0.3)'; ctx.fill(); ctx.stroke(); }
+            else if (isHoveringCard || (gameState === 'START' && cursorX > startButton.x && cursorX < startButton.x + startButton.w && cursorY > startButton.y && cursorY < startButton.y + startButton.h)) { ctx.strokeStyle = '#eab308'; ctx.setLineDash([5, 5]); ctx.stroke(); }
+            else { ctx.strokeStyle = '#3b82f6'; ctx.stroke(); }
+            ctx.restore();
+        }
+
+        requestAnimationFrame(drawLoop);
+    </script>
+</body>
+</html>
